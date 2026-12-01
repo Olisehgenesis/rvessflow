@@ -19,7 +19,7 @@ import { activityUnits, isSendAsset, parseSendAmount, sendDecimals, type SendAss
 import { sendRoute } from "@/lib/send";
 import { appGroupNet, groupNetLabel, netFromLabel, parseGroupKey, type GroupNet } from "@/lib/group-network";
 import { vaultSite } from "@/lib/vault-site";
-import { planIntent } from "@/lib/plan";
+import { flowNames, planIntent } from "@/lib/plan";
 import {
   addToGoal,
   broadcastCalls,
@@ -83,7 +83,7 @@ import {
 } from "@/lib/receive-link";
 import { resolveReceiveIdentifier } from "@/lib/receive-resolve";
 import { loadReceiveLink, recordReceiveEvent, saveReceiveLink } from "@/lib/receive-store";
-import { acceptedTerms, accountIndex, clearSession, contributeViewer, currencyChoice, dismissNamePrompt, rememberContributeWallet, rememberCurrency, rememberName, rememberTerms, rememberTester, rememberWallet, signedInViewer, viewer, type Viewer } from "@/lib/session";
+import { acceptedTerms, accountIndex, clearPendingCreation, clearSession, contributeViewer, currencyChoice, dismissNamePrompt, pendingCreation, rememberContributeWallet, rememberCurrency, rememberName, rememberPendingCreation, rememberTerms, rememberTester, rememberWallet, signedInViewer, viewer, type Viewer } from "@/lib/session";
 
 export type ActionState = { error?: string; sign?: SignPayload; saved?: boolean } | null;
 
@@ -97,9 +97,12 @@ async function quotedAmount(raw: string, eth = false): Promise<string> {
   return asTokenAmount(clean, await loadQuote());
 }
 
-function signPayload(who: Viewer, intent: Intent, calls: SignPayload["calls"], chainId?: number): ActionState {
+const creationKinds: ReadonlySet<string> = new Set(["saving", "stream", "lock", "deposit"]);
+
+async function signPayload(who: Viewer, intent: Intent, calls: SignPayload["calls"], chainId?: number): Promise<ActionState> {
   if (who.method === "tester") return { error: "This account signs on the server." };
   const sendChain = intent.kind === "send" && isSendAsset(intent.asset) ? sendRoute(intent.asset).chainId : undefined;
+  if (creationKinds.has(intent.kind)) await rememberPendingCreation(intent, who.address);
   return {
     sign: {
       nonce: randomUUID(),
@@ -301,6 +304,7 @@ async function handoffAs(who: Viewer, intent: Intent): Promise<ActionState> {
   const step = await planIntent(who.address, ready);
   if (step.pending) return { error: "That transaction is still confirming. Refresh in a moment." };
   if (step.done || step.calls.length === 0) {
+    await clearPendingCreation();
     await rememberIntent(who.address, step.intent, step.id);
     if (step.href) redirect(step.href);
     return null;
@@ -324,11 +328,12 @@ export async function continueIntent(intent: Intent): Promise<{ error?: string; 
     const step = await planIntent(who.address, intent);
     if (step.pending) return { error: "The transaction was sent, but the account has not caught up yet. Refresh in a moment." };
     if (step.done || step.calls.length === 0) {
+      await clearPendingCreation();
       await rememberIntent(who.address, step.intent, step.id);
       refresh();
       return { href: step.href };
     }
-    const signed = signPayload(who, step.intent, step.calls, step.chainId);
+    const signed = await signPayload(who, step.intent, step.calls, step.chainId);
     return signed?.sign ? { sign: signed.sign } : { error: "The wallet could not be asked to sign." };
   } catch (error) {
     return { error: explain(error) };
@@ -361,6 +366,26 @@ export async function noteTerms() {
 
 export async function acceptTerms() {
   await rememberTerms();
+  refresh();
+}
+
+/** Resumes a creation the account left before signing. */
+export async function resumePendingCreation(_prev: ActionState, _formData: FormData): Promise<ActionState> {
+  try {
+    await requireTerms();
+    const who = await viewer();
+    const saved = await pendingCreation();
+    if (!saved || saved.owner.toLowerCase() !== who.address.toLowerCase()) return null;
+    const { submitted: _sent, ...fresh } = saved.intent;
+    return await handoffAs(who, fresh as Intent);
+  } catch (error) {
+    rethrowRedirect(error);
+    return { error: explain(error) };
+  }
+}
+
+export async function dismissPendingCreation(): Promise<void> {
+  await clearPendingCreation();
   refresh();
 }
 
@@ -533,8 +558,8 @@ export async function createSaving(_prev: ActionState, formData: FormData): Prom
     if (sendTo && sendTo.toLowerCase() !== who.address.toLowerCase()) {
       return { error: "A saving stays in your vault. Use Expense to pay another wallet." };
     }
-    const book = await loadPortfolio(who);
-    const name = filledName(String(formData.get("name") ?? ""), "saving", book.flows.filter((row) => row.kind === "saving").map((row) => row.name));
+    const names = await flowNames(networkField(formData), who.address, [1]);
+    const name = filledName(String(formData.get("name") ?? ""), "saving", names);
     const pay = payField(formData);
     const amount = pay ? await usdField(formData) : await quotedAmount(String(formData.get("amount") ?? ""));
     const description = String(formData.get("description") ?? "").trim().slice(0, 280);
@@ -576,12 +601,8 @@ export async function createStream(_prev: ActionState, formData: FormData): Prom
     const who = await viewer();
     const duration = readSpan(formData, FLOW_MIN);
     const flowKind = formData.get("kind") === "expense" ? "expense" : "flow";
-    const book = await loadPortfolio(who);
-    const name = filledName(
-      String(formData.get("name") ?? ""),
-      flowKind,
-      book.flows.filter((row) => row.kind === flowKind).map((row) => row.name),
-    );
+    const names = await flowNames(networkField(formData), who.address, [flowKind === "expense" ? 0 : 2]);
+    const name = filledName(String(formData.get("name") ?? ""), flowKind, names);
     const pay = payField(formData);
     const amount = pay ? await usdField(formData) : await quotedAmount(String(formData.get("amount") ?? ""));
     const description = String(formData.get("description") ?? "").trim().slice(0, 280);

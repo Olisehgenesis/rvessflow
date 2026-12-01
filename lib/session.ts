@@ -2,7 +2,8 @@ import "server-only";
 
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { isAddress, type Address } from "viem";
+import { getAddress, isAddress, type Address } from "viem";
+import type { Intent } from "@/lib/intent";
 import { people } from "@/lib/protocol";
 import { countryForCurrency, currencyForCountry } from "@/lib/place";
 import { currencyByCode } from "@/lib/quote";
@@ -17,6 +18,10 @@ const NAME_SKIP = "rvess-name-skip";
 const TERMS = "rvess-terms";
 /** External wallet used only on public `/r/...` landings — never the passkey account. */
 const CONTRIBUTE = "rvess-contribute";
+/** A creation the account started but has not signed yet — resumable after leaving. */
+const PENDING = "rvess-pending";
+
+const pendingMaxAge = 7 * 24 * 60 * 60;
 
 export type AuthMethod = "passkey" | "wallet" | "tester";
 
@@ -191,6 +196,7 @@ export async function clearSession() {
   jar.delete(NAME_SKIP);
   jar.delete(TERMS);
   jar.delete(CONTRIBUTE);
+  jar.delete(PENDING);
 }
 
 async function requestCountry(): Promise<string | null> {
@@ -230,4 +236,29 @@ export async function fonbnkPlace(): Promise<{ country: string; unit: string }> 
     return { country: ip, unit: mapped ? currencyByCode(mapped).label : "USD" };
   }
   return { country: "UG", unit: "UGX" };
+}
+
+export async function rememberPendingCreation(intent: Intent, owner: Address) {
+  const jar = await cookies();
+  jar.set(PENDING, JSON.stringify({ owner, intent, at: Math.floor(Date.now() / 1000) }), { ...cookie, maxAge: pendingMaxAge });
+}
+
+export async function pendingCreation(): Promise<{ owner: Address; intent: Intent } | null> {
+  const jar = await cookies();
+  const raw = jar.get(PENDING)?.value;
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { owner?: string; intent?: Intent; at?: number };
+    if (!parsed.owner || !isAddress(parsed.owner) || !parsed.intent) return null;
+    if (!["saving", "stream", "lock", "deposit"].includes(parsed.intent.kind)) return null;
+    if (!parsed.at || Math.floor(Date.now() / 1000) - parsed.at > pendingMaxAge) return null;
+    return { owner: getAddress(parsed.owner), intent: parsed.intent };
+  } catch {
+    return null;
+  }
+}
+
+export async function clearPendingCreation() {
+  const jar = await cookies();
+  jar.delete(PENDING);
 }

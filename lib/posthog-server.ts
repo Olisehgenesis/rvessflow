@@ -1,5 +1,6 @@
 import "server-only";
 
+import { after } from "next/server";
 import { PostHog } from "posthog-node";
 
 let client: PostHog | null | undefined;
@@ -40,27 +41,32 @@ function getPostHogClient() {
   return client;
 }
 
-export async function captureServerEvent(distinctId: string, event: string, properties?: Record<string, string | number | boolean>) {
+/** Fire-and-forget so analytics never sits in the critical path of a payment action. */
+export function captureServerEvent(distinctId: string, event: string, properties?: Record<string, string | number | boolean>) {
   if (prerenderBlocked()) return;
   const posthog = getPostHogClient();
   if (!posthog) return;
 
   try {
     posthog.capture({ distinctId, event, properties });
-    await posthog.flush();
+    after(() => {
+      posthog.flush().catch(() => undefined);
+    });
   } catch {
     // Analytics delivery must not interrupt a financial action.
   }
 }
 
-export async function captureServerException(error: unknown, properties?: Record<string, string>) {
+export function captureServerException(error: unknown, properties?: Record<string, string>) {
   if (prerenderBlocked()) return;
   const posthog = getPostHogClient();
   if (!posthog) return;
 
   try {
     posthog.captureException(error, undefined, properties);
-    await posthog.flush();
+    after(() => {
+      posthog.flush().catch(() => undefined);
+    });
   } catch {
     // Error reporting must not hide the original failure.
   }

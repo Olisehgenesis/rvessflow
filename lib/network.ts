@@ -4,10 +4,10 @@ import { base, baseSepolia, celo } from "viem/chains";
 export const celoRpcAnkr = "https://rpc.ankr.com/celo";
 export const celoRpcForno = "https://forno.celo.org";
 
-/** Ankr first, Forno if Ankr fails. A custom env URL is tried before both. */
+/** Forno first, Ankr if Forno fails. A custom env URL is tried before both. */
 export function celoRpcUrls(): string[] {
   const extra = (process.env.CELO_RPC_URL || process.env.NEXT_PUBLIC_CELO_RPC_URL || "").trim();
-  const urls = [celoRpcAnkr, celoRpcForno];
+  const urls = [celoRpcForno, celoRpcAnkr];
   if (extra && extra !== celoRpcAnkr && extra !== celoRpcForno) urls.unshift(extra);
   return urls;
 }

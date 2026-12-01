@@ -15,10 +15,11 @@ import { loadActivity, type ActivityView } from "@/lib/activity";
 import { loadHoldings, type HoldingsView } from "@/lib/holdings";
 import { loadIncoming, loadPortfolio, networkName, type IncomingItem, type Portfolio } from "@/lib/protocol";
 import { loadQuote } from "@/lib/rates";
-import { viewer } from "@/lib/session";
+import { viewer, pendingCreation } from "@/lib/session";
 import { allLabels, draftsIfReady } from "@/lib/circle";
 import { HomeGroups } from "@/components/home-groups";
 import { HomeUbiClaim } from "@/components/home-ubi-claim";
+import { ResumeCreation } from "@/components/resume-creation";
 import { TourHost } from "@/components/tour-overlay";
 import { loadIdentity } from "@/lib/good-identity";
 import { resolveTour } from "@/lib/onboarding";
@@ -63,6 +64,7 @@ async function HomeFigures() {
       labels={loaded.labels}
       verified={identity.verified}
       claimable={identity.claimable.toString()}
+      pending={"pending" in loaded ? loaded.pending : null}
     />
   );
 }
@@ -72,15 +74,17 @@ async function readHome(who: { address: Address; name: string; index: number }) 
     const portfolioPromise = loadPortfolio(who, "home");
     const quotePromise = loadQuote();
     const incomingPromise = loadIncoming(who.address);
-    const [portfolio, quote, incoming, directory, labels] = await Promise.all([
+    const pendingPromise = pendingCreation();
+    const [portfolio, quote, incoming, directory, labels, pending] = await Promise.all([
       portfolioPromise,
       quotePromise,
       incomingPromise,
       draftsIfReady(who.address),
       allLabels().catch(() => []),
+      pendingPromise,
     ]);
     const holdings = await loadHoldings(who.address, portfolio, quote);
-    return { ok: true as const, portfolio, quote, holdings, incoming, drafts: directory.drafts, labels };
+    return { ok: true as const, portfolio, quote, holdings, incoming, drafts: directory.drafts, labels, pending };
   } catch (error) {
     const message = error instanceof Error ? error.message : `${networkName} did not return a balance.`;
     return { ok: false as const, message };
@@ -97,6 +101,7 @@ async function HomeReady({
   labels,
   verified,
   claimable,
+  pending,
 }: {
   who: { address: Address; name: string; index: number };
   portfolio: Portfolio;
@@ -107,8 +112,10 @@ async function HomeReady({
   labels: { ref: string; name: string }[];
   verified: boolean;
   claimable: string;
+  pending: { owner: Address; intent: import("@/lib/intent").Intent } | null;
 }) {
   const me = who.address.toLowerCase();
+  const pendingIntent = pending && pending.owner.toLowerCase() === me ? pending.intent : null;
   const prices = flowPricesFrom(holdings);
   const liveIn = incoming.filter((item) => item.flow.active && !item.flow.paused && !item.flow.settled && BigInt(item.flow.rate) > 0n);
   const liveOwn = portfolio.flows.filter((flow) => flow.active && !flow.paused && !flow.settled && BigInt(flow.rate) > 0n);
@@ -195,6 +202,7 @@ async function HomeReady({
         </div>
         <div className="mt-6 grid grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1.4fr)_minmax(20rem,0.78fr)]">
           <div className="space-y-5">
+            {pendingIntent ? <ResumeCreation intent={pendingIntent} /> : null}
             {balanceCard("desk")}
             <HomeUbiClaim verified={verified} claimable={claimable} />
             <ul className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -291,6 +299,7 @@ async function HomeReady({
         </div>
       </div>
       <div className="lg:hidden">
+      {pendingIntent ? <ResumeCreation intent={pendingIntent} /> : null}
       {balanceCard()}
       <HomeUbiClaim verified={verified} claimable={claimable} />
       {portfolio.vault ? null : (

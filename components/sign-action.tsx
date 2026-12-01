@@ -127,7 +127,6 @@ export function useSignedAction(
               return;
             }
             router.push(next.href);
-            router.refresh();
             return;
           }
           if (!next.sign) {

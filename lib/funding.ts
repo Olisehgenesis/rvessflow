@@ -63,45 +63,53 @@ async function balanceOf(owner: Address, token: Address) {
 
 async function quoteOutput(pay: "usdt" | "eth", usdcOut: bigint): Promise<{ amountIn: bigint; feeTier: number; gasEstimate: bigint }> {
   const tokenIn = pay === "eth" ? baseMarket.weth : baseMarket.usdt;
-  let last = "Uniswap has no price for that swap right now.";
-  for (const fee of poolFees[pay]) {
-    try {
-      const data = encodeFunctionData({
-        abi: quoterAbi,
-        functionName: "quoteExactOutputSingle",
-        args: [{ tokenIn, tokenOut: baseMarket.usdc, amount: usdcOut, fee, sqrtPriceLimitX96: 0n }],
-      });
-      const raw = await publicClient.call({ to: baseMarket.quoterV2, data });
-      if (!raw.data || raw.data === "0x") continue;
-      const decoded = decodeFunctionResult({ abi: quoterAbi, functionName: "quoteExactOutputSingle", data: raw.data });
-      if (decoded[0] > 0n) return { amountIn: decoded[0], feeTier: fee, gasEstimate: decoded[3] };
-    } catch (error) {
-      last = error instanceof Error ? error.message : last;
-    }
-  }
-  throw new Error(last);
+  const tiers = await Promise.all(
+    poolFees[pay].map(async (fee) => {
+      try {
+        const data = encodeFunctionData({
+          abi: quoterAbi,
+          functionName: "quoteExactOutputSingle",
+          args: [{ tokenIn, tokenOut: baseMarket.usdc, amount: usdcOut, fee, sqrtPriceLimitX96: 0n }],
+        });
+        const raw = await publicClient.call({ to: baseMarket.quoterV2, data });
+        if (!raw.data || raw.data === "0x") return null;
+        const decoded = decodeFunctionResult({ abi: quoterAbi, functionName: "quoteExactOutputSingle", data: raw.data });
+        if (decoded[0] > 0n) return { amountIn: decoded[0], feeTier: fee, gasEstimate: decoded[3] };
+        return null;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  const hit = tiers.find(Boolean);
+  if (!hit) throw new Error("Uniswap has no price for that swap right now.");
+  return hit;
 }
 
 async function quoteInput(receive: "usdt" | "eth", usdcIn: bigint): Promise<{ amountOut: bigint; feeTier: number }> {
   const tokenOut = receive === "eth" ? baseMarket.weth : baseMarket.usdt;
   const tiers = receive === "eth" ? poolFees.eth : poolFees.usdt;
-  let last = "Uniswap has no price for that withdrawal.";
-  for (const fee of tiers) {
-    try {
-      const data = encodeFunctionData({
-        abi: quoterAbi,
-        functionName: "quoteExactInputSingle",
-        args: [{ tokenIn: baseMarket.usdc, tokenOut, amountIn: usdcIn, fee, sqrtPriceLimitX96: 0n }],
-      });
-      const raw = await publicClient.call({ to: baseMarket.quoterV2, data });
-      if (!raw.data || raw.data === "0x") continue;
-      const decoded = decodeFunctionResult({ abi: quoterAbi, functionName: "quoteExactInputSingle", data: raw.data });
-      if (decoded[0] > 0n) return { amountOut: decoded[0], feeTier: fee };
-    } catch (error) {
-      last = error instanceof Error ? error.message : last;
-    }
-  }
-  throw new Error(last);
+  const quotes = await Promise.all(
+    tiers.map(async (fee) => {
+      try {
+        const data = encodeFunctionData({
+          abi: quoterAbi,
+          functionName: "quoteExactInputSingle",
+          args: [{ tokenIn: baseMarket.usdc, tokenOut, amountIn: usdcIn, fee, sqrtPriceLimitX96: 0n }],
+        });
+        const raw = await publicClient.call({ to: baseMarket.quoterV2, data });
+        if (!raw.data || raw.data === "0x") return null;
+        const decoded = decodeFunctionResult({ abi: quoterAbi, functionName: "quoteExactInputSingle", data: raw.data });
+        if (decoded[0] > 0n) return { amountOut: decoded[0], feeTier: fee };
+        return null;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  const hit = quotes.find(Boolean);
+  if (!hit) throw new Error("Uniswap has no price for that withdrawal.");
+  return hit;
 }
 
 export async function superForUsd(usd: string, pay?: PayAsset): Promise<bigint> {
@@ -201,23 +209,27 @@ async function quoteCeloToUsdm(
   usdmOut: bigint,
 ): Promise<{ amountIn: bigint; feeTier: number }> {
   const tokenIn = pay === "eth" ? celoMarket.celo : pay === "usdt" ? site.usdt : site.usdc;
-  let last = "Celo has no price for that swap right now.";
-  for (const fee of celoPoolFees[pay]) {
-    try {
-      const data = encodeFunctionData({
-        abi: quoterAbi,
-        functionName: "quoteExactOutputSingle",
-        args: [{ tokenIn, tokenOut: site.wrap, amount: usdmOut, fee, sqrtPriceLimitX96: 0n }],
-      });
-      const raw = await site.client.call({ to: celoMarket.quoterV2, data });
-      if (!raw.data || raw.data === "0x") continue;
-      const decoded = decodeFunctionResult({ abi: quoterAbi, functionName: "quoteExactOutputSingle", data: raw.data });
-      if (decoded[0] > 0n) return { amountIn: decoded[0], feeTier: fee };
-    } catch (error) {
-      last = error instanceof Error ? error.message : last;
-    }
-  }
-  throw new Error(last);
+  const quotes = await Promise.all(
+    celoPoolFees[pay].map(async (fee) => {
+      try {
+        const data = encodeFunctionData({
+          abi: quoterAbi,
+          functionName: "quoteExactOutputSingle",
+          args: [{ tokenIn, tokenOut: site.wrap, amount: usdmOut, fee, sqrtPriceLimitX96: 0n }],
+        });
+        const raw = await site.client.call({ to: celoMarket.quoterV2, data });
+        if (!raw.data || raw.data === "0x") return null;
+        const decoded = decodeFunctionResult({ abi: quoterAbi, functionName: "quoteExactOutputSingle", data: raw.data });
+        if (decoded[0] > 0n) return { amountIn: decoded[0], feeTier: fee };
+        return null;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  const hit = quotes.find(Boolean);
+  if (!hit) throw new Error("Celo has no price for that swap right now.");
+  return hit;
 }
 
 async function streamNeedOn(site: VaultSite, amount: bigint, duration: bigint, token = site.fusdcx): Promise<bigint> {
@@ -282,14 +294,19 @@ async function wrapSiteCalls(
 
   const direct = pay === "usdc" && site.net === "celo" ? site.wrap : pay === "usdc" ? site.usdc : null;
   if (direct) {
-    const decimals = Number(await site.client.readContract({ address: direct, abi: wrapAbi, functionName: "decimals" }));
+    const [decimalsRaw, balance, allowanceNow] = await Promise.all([
+      direct.toLowerCase() === site.wrap.toLowerCase()
+        ? wrapDecimals
+        : site.client.readContract({ address: direct, abi: wrapAbi, functionName: "decimals" }),
+      site.client.readContract({ address: direct, abi: wrapAbi, functionName: "balanceOf", args: [owner] }),
+      site.client.readContract({ address: direct, abi: wrapAbi, functionName: "allowance", args: [owner, spender] }),
+    ]);
+    const decimals = Number(decimalsRaw);
     const scale = decimals >= 18 ? 1n : 10n ** BigInt(18 - decimals);
     const underlying = decimals >= 18 ? minted : ceilDiv(minted, scale);
-    const balance = await site.client.readContract({ address: direct, abi: wrapAbi, functionName: "balanceOf", args: [owner] });
     const symbol = site.net === "celo" ? "USDm" : "USDC";
     const problem = spendableProblem({ symbol, balance, needed: underlying, scale: decimals, digits: decimals > 6 ? 4 : 2, leaveFee: false });
     if (problem) throw new Error(problem);
-    const allowanceNow = await site.client.readContract({ address: direct, abi: wrapAbi, functionName: "allowance", args: [owner, spender] });
     if (allowanceNow < underlying) calls.push(fundCall(direct, "approve", [spender, underlying]));
     if (mode === "vault") calls.push(fundCall(vault, "depositUnderlying", [site.fusdcx, underlying]));
     else calls.push(fundCall(site.fusdcx, "upgrade", [minted]));
@@ -298,10 +315,13 @@ async function wrapSiteCalls(
 
   if (pay !== "usdt" && pay !== "eth") throw new Error("Pay with a dollar token on this chain.");
   const token = pay === "usdt" ? site.usdt : celoMarket.celo;
-  const quoted = await quoteCeloToUsdm(site, pay, usdmOut);
+  const [quoted, balance, routerAllowance] = await Promise.all([
+    quoteCeloToUsdm(site, pay, usdmOut),
+    site.client.readContract({ address: token, abi: wrapAbi, functionName: "balanceOf", args: [owner] }),
+    site.client.readContract({ address: token, abi: wrapAbi, functionName: "allowance", args: [owner, celoMarket.swapRouter02] }),
+  ]);
   const amountInMax = slippageCeiling(quoted.amountIn);
   const decimals = pay === "usdt" ? 6 : 18;
-  const balance = await site.client.readContract({ address: token, abi: wrapAbi, functionName: "balanceOf", args: [owner] });
   const problem = spendableProblem({
     symbol: pay === "usdt" ? "USDT" : "CELO",
     balance,
@@ -311,12 +331,6 @@ async function wrapSiteCalls(
     leaveFee: pay === "eth",
   });
   if (problem) throw new Error(problem);
-  const routerAllowance = await site.client.readContract({
-    address: token,
-    abi: wrapAbi,
-    functionName: "allowance",
-    args: [owner, celoMarket.swapRouter02],
-  });
   if (pay === "usdt" && routerAllowance > 0n && routerAllowance < amountInMax) {
     calls.push(fundCall(token, "approve", [celoMarket.swapRouter02, 0n]));
   }

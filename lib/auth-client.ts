@@ -99,7 +99,13 @@ function loadPasskeyLibs(): Promise<PasskeyLibs> {
 
 /** Loads the passkey code and the WalletConnect provider before the click, so the prompt can open immediately. */
 export function prepareSignIn(): Promise<void> {
-  return Promise.all([loadPasskeyLibs(), walletConnectProvider()]).then(() => undefined);
+  return Promise.all([
+    loadPasskeyLibs(),
+    walletConnectProvider(),
+    import("permissionless"),
+    import("permissionless/actions/pimlico"),
+    import("permissionless/clients/pimlico"),
+  ]).then(() => undefined);
 }
 
 /** The WalletConnect provider. External wallets are reached only through it. */

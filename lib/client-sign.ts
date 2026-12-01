@@ -7,7 +7,7 @@ import { appChain, appNetwork, appRpc, celoRpcUrls, celoTransport, walletNetwork
 import type { PreparedCall, SignPayload } from "@/lib/intent";
 import { readPasskeys } from "@/lib/passkey-vault";
 import { estimationSkipped, passkeyPaysWith, usdcCanPayFee, userOpCost } from "@/lib/passkey-fee";
-import { celoFeeTx, celoFeeCurrencies, celoGasSkimCall, pickCeloFee, pickCeloFeeCovering, tokenAmountForCeloGas, withSkimGas } from "@/lib/celo-fee";
+import { celoFeeTx, celoFeeCurrencies, celoGasSkimCall, celoSkimTransferGas, pickCeloFee, pickCeloFeeCovering, tokenAmountForCeloGas, withSkimGas } from "@/lib/celo-fee";
 import { batchId, batchOutcome, batchUnsupported, walletSendCallsParam } from "@/lib/wallet-batch";
 import { isCreateVaultOnly, vaultAlreadyExists } from "@/lib/vault-create";
 import { explainRevert } from "@/lib/revert-reason";
@@ -27,6 +27,27 @@ const permitAbi = [
 ] as const;
 
 const client = createPublicClient({ chain, transport: http(rpc) });
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Submits an already-prepared userOp — skips the second gas estimation sendTransaction would run. */
+async function submitPrepared(
+  smart: {
+    sendUserOperation: (args: never) => Promise<Hash>;
+    waitForUserOperationReceipt: (args: { hash: Hash; timeout?: number }) => Promise<{
+      success: boolean;
+      receipt: { transactionHash: Hash | null };
+    }>;
+  },
+  prepared: unknown,
+): Promise<Hash> {
+  const userOpHash = (await smart.sendUserOperation(prepared as never)) as Hash;
+  const receipt = await smart.waitForUserOperationReceipt({ hash: userOpHash, timeout: 120_000 });
+  if (!receipt.success) throw new Error("The network did not accept this transaction.");
+  const hash = receipt.receipt.transactionHash;
+  if (!hash) throw new Error("The transaction was accepted, but it has not been mined yet.");
+  return hash;
+}
 
 async function waitForBatch(provider: Awaited<ReturnType<typeof walletProvider>>, id: string): Promise<Hash> {
   const started = Date.now();
@@ -99,28 +120,32 @@ function destinationChain(id: number) {
 
 function bundlerFor(id: number) {
   if (id === 42220) return `${window.location.origin}/api/bundler/celo`;
+  if (id === chain.id && (chain.id === 8453 || chain.id === 84532)) return `${window.location.origin}/api/bundler/base`;
   if (id === chain.id) return bundlerUrl;
   return `https://public.pimlico.io/v2/${id}/rpc`;
 }
 
-async function hexGasPrice(reader: Pick<PublicClient, "request">, token?: Address) {
-  if (token) {
-    for (const url of celoRpcUrls()) {
-      try {
-        const response = await fetch(url, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_gasPrice", params: [token] }),
-        });
-        const json = (await response.json()) as { result?: string };
-        if (json.result) return BigInt(json.result);
-      } catch {
-        /* try Forno */
-      }
+async function hexGasPrice(reader: Pick<PublicClient, "request">) {
+  try {
+    const hex = await reader.request({ method: "eth_gasPrice" });
+    return BigInt(hex as string);
+  } catch {
+    /* Fall through to the raw Celo endpoints. */
+  }
+  for (const url of celoRpcUrls()) {
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_gasPrice", params: [] }),
+      });
+      const json = (await response.json()) as { result?: string };
+      if (json.result) return BigInt(json.result);
+    } catch {
+      /* try the next endpoint */
     }
   }
-  const hex = await reader.request({ method: "eth_gasPrice" });
-  return BigInt(hex as string);
+  throw new Error("Celo gas price was not available.");
 }
 
 function txValue(value: string | undefined): Hex | undefined {
@@ -155,8 +180,8 @@ async function sendWallet(calls: PreparedCall[], from: Address, where: ReturnTyp
   let celoBalance = where.id === 42220 ? await where.reader.getBalance({ address: from }) : 0n;
   if (where.id === 42220 && celoBalance < CELO_TOP_WEI) {
     try {
-      const { topVerifiedCelo } = await import("@/lib/actions");
-      await topVerifiedCelo(from);
+      const top = import("@/lib/actions").then(({ topVerifiedCelo }) => topVerifiedCelo(from)).catch(() => "error");
+      await Promise.race([top, sleep(4000)]);
       celoBalance = await where.reader.getBalance({ address: from });
     } catch {
       /* Faucet is optional. */
@@ -179,7 +204,6 @@ async function sendWallet(calls: PreparedCall[], from: Address, where: ReturnTyp
     if (id) {
       const hash = await waitForBatch(provider, id);
       onHash?.(hash);
-      await wait(hash, where.reader);
       return hash;
     }
   }
@@ -273,17 +297,18 @@ async function sendPasskeyInner(calls: PreparedCall[], from: Address, where: Ret
     client: publicClient,
     userOperation,
   });
-  let [ethBalance, usdcBalance] = await Promise.all([
+  const [firstEthBalance, usdcBalance] = await Promise.all([
     publicClient.getBalance({ address: account.address }),
     where.id === 42220
       ? Promise.resolve(0n)
       : publicClient.readContract({ address: circleUsdc, abi: erc20Abi, functionName: "balanceOf", args: [account.address] }),
   ]);
+  let ethBalance = firstEthBalance;
   if (where.id === 42220) {
     if (ethBalance < CELO_TOP_WEI) {
       try {
-        const { topCeloIfNeeded } = await import("@/lib/actions");
-        await topCeloIfNeeded();
+        const top = import("@/lib/actions").then(({ topCeloIfNeeded }) => topCeloIfNeeded()).catch(() => "error");
+        await Promise.race([top, sleep(4000)]);
         ethBalance = await publicClient.getBalance({ address: account.address });
       } catch (error) {
         console.warn("[passkey-sign] celo faucet skipped", signFailDetail(error));
@@ -292,11 +317,11 @@ async function sendPasskeyInner(calls: PreparedCall[], from: Address, where: Ret
     }
     if (ethBalance > 0n) {
       try {
-        const celoCost = userOpCost(await smart.prepareUserOperation({ calls: batched }));
+        const prepared = await smart.prepareUserOperation({ calls: batched });
+        const celoCost = userOpCost(prepared);
         if (celoCost > 0n && ethBalance >= celoCost) {
-          const hash = await smart.sendTransaction({ calls: batched });
+          const hash = await submitPrepared(smart, prepared);
           onHash?.(hash);
-          await wait(hash, where.reader);
           return hash;
         }
         console.warn("[passkey-sign] celo native path skipped", {
@@ -339,17 +364,16 @@ async function sendPasskeyInner(calls: PreparedCall[], from: Address, where: Ret
       throw error;
     }
     const dueWei = withSkimGas(userOpCost(quoted), quoted.maxFeePerGas ?? 0n);
-    const nativePrice = await hexGasPrice(where.reader);
-    const amounts = await Promise.all(
-      celoFeeCurrencies.map((row) =>
-        where.reader.readContract({ address: row.token, abi: erc20Abi, functionName: "balanceOf", args: [account.address] }).catch(() => 0n),
+    const [nativePrice, amounts] = await Promise.all([
+      hexGasPrice(where.reader),
+      Promise.all(
+        celoFeeCurrencies.map((row) =>
+          where.reader.readContract({ address: row.token, abi: erc20Abi, functionName: "balanceOf", args: [account.address] }).catch(() => 0n),
+        ),
       ),
-    );
-    const needed = await Promise.all(
-      celoFeeCurrencies.map(async (row) => {
-        const tokenPrice = await hexGasPrice(where.reader, row.feeCurrency);
-        return tokenAmountForCeloGas({ costWei: dueWei, nativePrice, tokenPrice, decimals: row.decimals });
-      }),
+    ]);
+    const needed = celoFeeCurrencies.map((row) =>
+      tokenAmountForCeloGas({ costWei: dueWei, nativePrice, tokenPrice: nativePrice, decimals: row.decimals }),
     );
     const feeSnapshot = celoFeeCurrencies.map((row, index) => ({
       label: row.label,
@@ -377,9 +401,17 @@ async function sendPasskeyInner(calls: PreparedCall[], from: Address, where: Ret
       fees: feeSnapshot,
     });
     try {
-      const hash = await sponsored.sendTransaction({ calls: [celoGasSkimCall(pick.token, due), ...batched] });
+      const skim = celoGasSkimCall(pick.token, due);
+      const callData = await account.encodeCalls([
+        { to: skim.to, data: skim.data, value: skim.value },
+        ...batched,
+      ]);
+      const hash = await submitPrepared(sponsored, {
+        ...quoted,
+        callData,
+        callGasLimit: (quoted.callGasLimit ?? 0n) + celoSkimTransferGas,
+      });
       onHash?.(hash);
-      await wait(hash, where.reader);
       return hash;
     } catch (error) {
       logSignFail("celo sponsored sendTransaction", error, {

@@ -1,5 +1,6 @@
 import "server-only";
 
+import { cache } from "react";
 import { encodeFunctionData, getAddress, isAddress, zeroAddress, type Address, type Hex } from "viem";
 import { assetByAddress } from "@/lib/assets";
 import { fundingCalls, superForUsd, superForWithdraw, withdrawCalls } from "@/lib/funding";
@@ -164,9 +165,10 @@ async function flows(site: VaultSite, owner: Address) {
   const vault = await vaultOf(site, owner);
   if (vault === zeroAddress) return { vault, rows: [] as FlowSnap[] };
   const count = await site.client.readContract({ address: vault, abi: vaultAbi, functionName: "flowCount" });
-  if (count === 0n) return { vault, rows: [] as FlowSnap[] };
+  const total = Number(count);
+  if (total === 0) return { vault, rows: [] as FlowSnap[] };
   const ids = await site.client.multicall({
-    contracts: Array.from({ length: Number(count) }, (_, index) => ({
+    contracts: Array.from({ length: total }, (_, index) => ({
       address: vault,
       abi: vaultAbi,
       functionName: "flowIdAt" as const,
@@ -190,6 +192,7 @@ async function flows(site: VaultSite, owner: Address) {
       createdAt: Number(flow.createdAt),
       name: readName(flow.name),
       kind: Number(flow.kind),
+      token: flow.token,
       active: flow.active,
       paused: flow.paused,
       settled: flow.settled,
@@ -198,11 +201,21 @@ async function flows(site: VaultSite, owner: Address) {
   };
 }
 
+/** One flows snapshot per (net, owner) per request — create actions plan twice. */
+const loadSiteFlows = cache(async (net: GroupNet, owner: Address) => flows(vaultSite(net), owner));
+
+/** Cheap name pool for new goals: just this chain's flow names, no full portfolio. */
+export const flowNames = cache(async (net: GroupNet, owner: Address, kinds: readonly number[]): Promise<string[]> => {
+  const found = await loadSiteFlows(net, owner);
+  return found.rows.filter((row) => kinds.includes(row.kind)).map((row) => row.name);
+});
+
 type FlowSnap = {
   id: bigint;
   createdAt: number;
   name: string;
   kind: number;
+  token: Address;
   active: boolean;
   paused: boolean;
   settled: boolean;
@@ -218,7 +231,7 @@ function recentMatch(rows: FlowSnap[], name: string, kind: number, startedAt: nu
 async function planSaving(owner: Address, intent: Extract<Intent, { kind: "saving" }>): Promise<Plan> {
   const net = productNet(intent);
   const site = vaultSite(net);
-  const found = await flows(site, owner);
+  const found = await loadSiteFlows(net, owner);
   const match = recentMatch(found.rows, intent.name, 1, intent.startedAt);
   if (match) {
     const id = groupKey(net, match.id);
@@ -229,13 +242,15 @@ async function planSaving(owner: Address, intent: Extract<Intent, { kind: "savin
   if (intent.submitted) return pending(intent);
   const pay = intent.pay ? readPay(intent.pay) : undefined;
   const token = siteSuper(site, pay);
-  const amount = await sizedAmount(pay, intent.amount);
-  const idle = await site.client.readContract({
-    address: vault,
-    abi: vaultAbi,
-    functionName: "unallocated",
-    args: [token],
-  });
+  const [amount, idle] = await Promise.all([
+    sizedAmount(pay, intent.amount),
+    site.client.readContract({
+      address: vault,
+      abi: vaultAbi,
+      functionName: "unallocated",
+      args: [token],
+    }),
+  ]);
   const calls: PreparedCall[] = [];
   if (idle < amount) await coverVault(calls, site, owner, vault, pay, amount - idle);
   const startAt = intent.startAt ?? 0;
@@ -271,7 +286,7 @@ async function planStream(owner: Address, intent: Extract<Intent, { kind: "strea
   }
   const net = productNet(intent);
   const site = vaultSite(net);
-  const found = await flows(site, owner);
+  const found = await loadSiteFlows(net, owner);
   const match = recentMatch(found.rows, intent.name, intent.flowKind === "expense" ? 0 : 2, intent.startedAt);
   if (match) {
     const id = groupKey(net, match.id);
@@ -292,15 +307,17 @@ async function planStream(owner: Address, intent: Extract<Intent, { kind: "strea
   if (intent.submitted) return pending(intent);
   const pay = intent.pay ? readPay(intent.pay) : undefined;
   const token = siteSuper(site, pay);
-  const amount = await sizedAmount(pay, intent.amount);
+  const [amount, idle] = await Promise.all([
+    sizedAmount(pay, intent.amount),
+    site.client.readContract({
+      address: vault,
+      abi: vaultAbi,
+      functionName: "unallocated",
+      args: [token],
+    }),
+  ]);
   const duration = BigInt(intent.duration);
   const need = await streamNeedOn(site, amount, duration, token);
-  const idle = await site.client.readContract({
-    address: vault,
-    abi: vaultAbi,
-    functionName: "unallocated",
-    args: [token],
-  });
   const calls: PreparedCall[] = [];
   if (idle < need) await coverVault(calls, site, owner, vault, pay, need - idle);
   const perSecond = amount / duration;
@@ -345,7 +362,10 @@ async function planLock(owner: Address, intent: Extract<Intent, { kind: "lock" }
     args: [token],
   });
   if (!allowed) throw new Error(`${assetByAddress(token).symbol} is not on the allowlist.`);
-  const ids = await site.client.readContract({ address: site.locks, abi: lockAbi, functionName: "locksOf", args: [owner] });
+  const [ids, amount] = await Promise.all([
+    site.client.readContract({ address: site.locks, abi: lockAbi, functionName: "locksOf", args: [owner] }),
+    sizedAmount(pay, intent.amount),
+  ]);
   if (ids.length) {
     const records = await site.client.multicall({
       contracts: ids.map((id) => ({ address: site.locks, abi: lockAbi, functionName: "locks" as const, args: [id] as const })),
@@ -363,7 +383,6 @@ async function planLock(owner: Address, intent: Extract<Intent, { kind: "lock" }
     }
   }
   if (intent.submitted) return pending(intent);
-  const amount = await sizedAmount(pay, intent.amount);
   if (amount > BigInt("0xffffffffffffffffffffffffffffffff")) throw new Error("That amount is too large for a lock.");
   if (intent.earnYield) {
     const rate = await site.client.readContract({
@@ -387,8 +406,7 @@ async function planDeposit(owner: Address, intent: Extract<Intent, { kind: "depo
   const site = vaultSite(chainNet);
   const pay = intent.pay ? readPay(intent.pay) : undefined;
   if (pay) {
-    const net = await superForUsd(intent.amount, pay);
-    const vault = await readyVault(site, owner, intent.seen);
+    const [net, vault] = await Promise.all([superForUsd(intent.amount, pay), readyVault(site, owner, intent.seen)]);
     if (vault === zeroAddress) return createVaultStep(site, intent);
     const idle = await site.client.readContract({
       address: vault,
@@ -484,23 +502,20 @@ async function planWithdraw(owner: Address, intent: Extract<Intent, { kind: "wit
   };
 }
 
-async function oneFlow(site: VaultSite, owner: Address, id: bigint) {
-  const found = await flows(site, owner);
+async function oneFlow(net: GroupNet, owner: Address, id: bigint) {
+  const found = await loadSiteFlows(net, owner);
   if (found.vault === zeroAddress) throw new Error("Open a goal first. That creates your vault.");
-  const flow = await site.client.readContract({
-    address: found.vault,
-    abi: vaultAbi,
-    functionName: "getFlow",
-    args: [id],
-  });
-  return { vault: found.vault, flow };
+  const row = found.rows.find((item) => item.id === id);
+  if (!row) throw new Error("This goal is not on this account. Refresh and try again.");
+  return { vault: found.vault, flow: row };
 }
 
 async function planGoal(owner: Address, intent: Extract<Intent, { kind: "goal" }>): Promise<Plan> {
   const parsed = parseGroupKey(intent.id);
   const id = parsed.id;
-  const site = vaultSite(parsed.net);
-  const { vault, flow } = await oneFlow(site, owner, id);
+  const net = parsed.net;
+  const site = vaultSite(net);
+  const { vault, flow } = await oneFlow(net, owner, id);
   const href = `/goals/${intent.id}`;
   if (intent.fn === "pause") {
     if (Number(flow.kind) === 1) throw new Error("A saving goal does not stream. Pause it from the app.");
