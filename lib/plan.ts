@@ -224,9 +224,9 @@ type FlowSnap = {
   earliestStart: number;
 };
 
-function recentMatch(rows: FlowSnap[], name: string, kind: number, startedAt: number) {
+function recentMatch(rows: FlowSnap[], name: string, kind: number, startedAt: number, window: number = slack) {
   return rows
-    .filter((row) => row.kind === kind && row.name === name.trim() && row.createdAt >= startedAt - slack)
+    .filter((row) => row.kind === kind && row.name === name.trim() && row.createdAt >= startedAt - window)
     .sort((left, right) => right.createdAt - left.createdAt)[0];
 }
 
@@ -234,7 +234,7 @@ async function planSaving(owner: Address, intent: Extract<Intent, { kind: "savin
   const net = productNet(intent);
   const site = vaultSite(net);
   const found = await loadSiteFlows(net, owner);
-  const match = recentMatch(found.rows, intent.name, 1, intent.startedAt);
+  const match = recentMatch(found.rows, intent.name, 1, intent.startedAt, intent.resumed ? 7 * 86400 : slack);
   if (match) {
     const id = groupKey(net, match.id);
     return done(intent, { id, href: `/goals/${id}?fresh=1` });
@@ -289,7 +289,7 @@ async function planStream(owner: Address, intent: Extract<Intent, { kind: "strea
   const net = productNet(intent);
   const site = vaultSite(net);
   const found = await loadSiteFlows(net, owner);
-  const match = recentMatch(found.rows, intent.name, intent.flowKind === "expense" ? 0 : 2, intent.startedAt);
+  const match = recentMatch(found.rows, intent.name, intent.flowKind === "expense" ? 0 : 2, intent.startedAt, intent.resumed ? 7 * 86400 : slack);
   if (match) {
     const id = groupKey(net, match.id);
     const ready = intent.startAt === 0 || intent.startAt <= Math.floor(Date.now() / 1000);

@@ -377,7 +377,7 @@ export async function resumePendingCreation(_prev: ActionState, _formData: FormD
     const saved = await pendingCreation();
     if (!saved || saved.owner.toLowerCase() !== who.address.toLowerCase()) return null;
     const { submitted: _sent, ...fresh } = saved.intent;
-    return await handoffAs(who, fresh as Intent);
+    return await handoffAs(who, { ...fresh, resumed: true } as Intent);
   } catch (error) {
     rethrowRedirect(error);
     return { error: explain(error) };

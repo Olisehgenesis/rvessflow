@@ -37,6 +37,8 @@ type Progress = {
   phonesQueued?: boolean;
   /** When set, success navigates here instead of the default goals/home path. */
   returnPath?: string;
+  /** This intent is being resumed after the user left, so matching may look back days. */
+  resumed?: boolean;
   /** USD face for public receive accounting when `amount` was priced into G$ (or another non-1:1 token). */
   receiveUsd?: string;
 };
