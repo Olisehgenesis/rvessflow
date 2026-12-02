@@ -1037,7 +1037,7 @@ export async function doRelease(_prev: ActionState, formData: FormData): Promise
 }
 
 export async function doVault(_prev: ActionState, formData: FormData): Promise<ActionState> {
-  const fn = String(formData.get("fn")) as "pause" | "resume" | "cancel" | "settle" | "withdraw";
+  const fn = String(formData.get("fn")) as "pause" | "resume" | "cancel" | "settle" | "withdraw" | "start";
   const raw = String(formData.get("id") ?? "0");
   try {
     await requireTerms();

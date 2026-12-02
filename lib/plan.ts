@@ -197,6 +197,7 @@ async function flows(site: VaultSite, owner: Address) {
       paused: flow.paused,
       settled: flow.settled,
       reserved: flow.reserved,
+      earliestStart: Number(flow.earliestStart),
     })),
   };
 }
@@ -220,6 +221,7 @@ type FlowSnap = {
   paused: boolean;
   settled: boolean;
   reserved: bigint;
+  earliestStart: number;
 };
 
 function recentMatch(rows: FlowSnap[], name: string, kind: number, startedAt: number) {
@@ -517,6 +519,14 @@ async function planGoal(owner: Address, intent: Extract<Intent, { kind: "goal" }
   const site = vaultSite(net);
   const { vault, flow } = await oneFlow(net, owner, id);
   const href = `/goals/${intent.id}`;
+  if (intent.fn === "start") {
+    if (Number(flow.kind) === 1) throw new Error("A saving goal does not stream.");
+    if (flow.active) return done(intent, { href });
+    if (flow.settled || flow.paused) throw new Error("This stream has ended. It cannot be started.");
+    if (Math.floor(Date.now() / 1000) < flow.earliestStart) throw new Error("This stream starts later. Come back at its start date.");
+    if (intent.submitted) return pending(intent);
+    return { calls: [encode(vault, vaultAbi, "activate", [id])], intent: { ...intent, submitted: true }, done: false, chainId: site.chainId };
+  }
   if (intent.fn === "pause") {
     if (Number(flow.kind) === 1) throw new Error("A saving goal does not stream. Pause it from the app.");
     if (flow.paused) return done(intent, { href });

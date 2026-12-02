@@ -143,7 +143,13 @@ async function GoalBody({
               <NamedAction id={flow.id} fn="pause" action={doVault} label="Pause goal" tone="quiet" />
             )
           ) : (
-            <VaultButtons id={flow.id} paused={flow.paused} canSettle={flow.active && now >= flow.end} />
+            <VaultButtons
+              id={flow.id}
+              active={flow.active}
+              paused={flow.paused}
+              canStart={!flow.active && !flow.settled && !flow.paused && now >= flow.earliestStart}
+              canSettle={flow.active && now >= flow.end}
+            />
           )}
           {saving && flow.active && now >= flow.end ? <NamedAction id={flow.id} fn="settle" action={doVault} label="Date reached — return the hold to idle" /> : null}
           <Notice>

@@ -86,7 +86,7 @@ export type Intent = (
   | { kind: "send"; asset: string; amount: string; to: string; label: string }
   | {
       kind: "goal";
-      fn: "topup" | "release" | "pause" | "resume" | "cancel" | "settle";
+      fn: "topup" | "release" | "pause" | "resume" | "cancel" | "settle" | "start";
       id: string;
       amount: string;
       pay?: PayAsset;

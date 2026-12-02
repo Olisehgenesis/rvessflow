@@ -378,10 +378,14 @@ export function NamedAction({ id, fn, action, label, tone = "primary" }: { id: s
   );
 }
 
-export function VaultButtons({ id, paused, canSettle }: { id: string; paused: boolean; canSettle: boolean }) {
+export function VaultButtons({ id, active, paused, canStart, canSettle }: { id: string; active: boolean; paused: boolean; canStart: boolean; canSettle: boolean }) {
   return (
     <div className="space-y-2">
-      {paused ? <NamedAction id={id} fn="resume" action={doVault} label="Resume goal" /> : <NamedAction id={id} fn="pause" action={doVault} label="Pause goal" tone="quiet" />}
+      {active ? (
+        paused ? <NamedAction id={id} fn="resume" action={doVault} label="Resume goal" /> : <NamedAction id={id} fn="pause" action={doVault} label="Pause goal" tone="quiet" />
+      ) : canStart ? (
+        <NamedAction id={id} fn="start" action={doVault} label="Start this stream" />
+      ) : null}
       {canSettle ? <NamedAction id={id} fn="settle" action={doVault} label="Settle and free the slot" /> : null}
       <NamedAction id={id} fn="cancel" action={doVault} label="Close and return funds" tone="quiet" />
     </div>

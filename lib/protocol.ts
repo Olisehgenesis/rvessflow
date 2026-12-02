@@ -1016,7 +1016,7 @@ export async function releaseGoal(index: number, id: bigint, amountRaw: string) 
   await write(index, { address: vault, abi: vaultAbi, functionName: "release", args: [id, parseAmount(amountRaw)] });
 }
 
-export async function vaultCall(index: number, fn: "pause" | "resume" | "cancel" | "settle" | "withdraw", idOrAmount: bigint) {
+export async function vaultCall(index: number, fn: "pause" | "resume" | "cancel" | "settle" | "withdraw" | "start", idOrAmount: bigint) {
   const vault = await requireVault(index);
   if (fn === "withdraw") {
     await write(index, { address: vault, abi: vaultAbi, functionName: "withdraw", args: [addresses.fusdcx, idOrAmount] });
