@@ -11,6 +11,7 @@ import { celoMarket } from "@/lib/celo-market";
 import { GDX_BROKER, GDX_EXCHANGE_ID, GDX_EXCHANGE_PROVIDER, GDX_TOKEN, GDX_USDM, gdxBrokerAbi, gdxCeloClient, readGdxSide } from "@/lib/gdx-reserve";
 import { gdxViaSend, quoteGdxTrade, readGdxVia, uniswapExactInCall } from "@/lib/gdx-route";
 import { isSendAsset, parseSendAmount, spendableEth } from "@/lib/send-math";
+import { explainRevert } from "@/lib/revert-reason";
 import { appGroupNet, groupKey, netFromLabel, parseGroupKey, type GroupNet } from "@/lib/group-network";
 import { groupTokenAddress } from "@/lib/group-token";
 import { groupSite } from "@/lib/group-site";
@@ -292,7 +293,9 @@ async function planStream(owner: Address, intent: Extract<Intent, { kind: "strea
   const match = recentMatch(found.rows, intent.name, intent.flowKind === "expense" ? 0 : 2, intent.startedAt, intent.resumed ? 7 * 86400 : slack);
   if (match) {
     const id = groupKey(net, match.id);
-    const ready = intent.startAt === 0 || intent.startAt <= Math.floor(Date.now() / 1000);
+    const now = Math.floor(Date.now() / 1000);
+    const started = match.earliestStart === 0 || match.earliestStart <= now;
+    const ready = started && (intent.startAt === 0 || intent.startAt <= now);
     if (ready && !match.active && !match.paused && !match.settled) {
       if (intent.submitted && intent.seen === "activate") return pending(intent);
       return {
@@ -525,7 +528,14 @@ async function planGoal(owner: Address, intent: Extract<Intent, { kind: "goal" }
     if (flow.settled || flow.paused) throw new Error("This stream has ended. It cannot be started.");
     if (Math.floor(Date.now() / 1000) < flow.earliestStart) throw new Error("This stream starts later. Come back at its start date.");
     if (intent.submitted) return pending(intent);
-    return { calls: [encode(vault, vaultAbi, "activate", [id])], intent: { ...intent, submitted: true }, done: false, chainId: site.chainId };
+    const activate = encode(vault, vaultAbi, "activate", [id]);
+    try {
+      await site.client.call({ to: vault, data: activate.data });
+    } catch (error) {
+      const why = explainRevert(error);
+      throw new Error(why === "The transaction reverted." ? "This stream cannot start yet. Close it and create it again, or try once more." : why);
+    }
+    return { calls: [activate], intent: { ...intent, submitted: true }, done: false, chainId: site.chainId };
   }
   if (intent.fn === "pause") {
     if (Number(flow.kind) === 1) throw new Error("A saving goal does not stream. Pause it from the app.");

@@ -4,10 +4,10 @@ import { groupKey, parseGroupKey, sameGroupKey } from "@/lib/group-network";
 import { celoRpcAnkr, celoRpcForno, celoRpcUrls } from "@/lib/network";
 
 describe("Celo RPC", () => {
-  it("uses Ankr first and Forno as backup", () => {
+  it("uses Forno first and Ankr as backup", () => {
     const urls = celoRpcUrls();
-    assert.equal(urls[0], celoRpcAnkr);
-    assert.equal(urls[1], celoRpcForno);
+    assert.equal(urls[0], celoRpcForno);
+    assert.equal(urls[1], celoRpcAnkr);
     assert.equal(urls.length, 2);
   });
 });
