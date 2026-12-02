@@ -121,7 +121,7 @@ async function GoalBody({
       <div className="mt-4 flex items-center justify-between gap-3 text-sm">
         <span className="flex items-center gap-2 text-muted-foreground">
           <IconCalendar className="size-4" />
-          Ends · {when(flow.end || flow.earliestStart)}
+          {live || saving ? "Ends" : "Starts"} · {when(live || saving ? flow.end || flow.earliestStart : flow.earliestStart)}
         </span>
         <span className="font-medium">+ {frequency}</span>
       </div>
