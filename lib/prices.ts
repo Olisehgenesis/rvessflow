@@ -96,14 +96,14 @@ export async function loadPrices(): Promise<Prices> {
   if (cache && at - cache.at < ttlMs) return cache.prices;
   const now = Math.floor(at / 1000);
   if (chain.id === 84532 || chain.id === 42220) {
-    let ethUsd8 = 0n;
-    try {
-      ethUsd8 = chain.id === 42220 ? await coinUsd8("celo") : await ethFallback();
-    } catch {
-      ethUsd8 = 0n;
-    }
-    const celoUsd8 = chain.id === 42220 ? ethUsd8 : await coinUsd8("celo").catch(() => 0n);
-    const prices: Prices = { ethUsd8, celoUsd8, usdcUsd8: 100_000_000n, usdtUsd8: 100_000_000n, gdxUsd8: await gdxFromReserve(), updatedAt: now };
+    const [native, celoPrice, gdxUsd8] = await Promise.all([
+      (chain.id === 42220 ? coinUsd8("celo") : ethFallback()).catch(() => 0n),
+      chain.id === 42220 ? Promise.resolve(0n) : coinUsd8("celo").catch(() => 0n),
+      gdxFromReserve(),
+    ]);
+    const ethUsd8 = native;
+    const celoUsd8 = chain.id === 42220 ? native : celoPrice;
+    const prices: Prices = { ethUsd8, celoUsd8, usdcUsd8: 100_000_000n, usdtUsd8: 100_000_000n, gdxUsd8, updatedAt: now };
     cache = { at, prices };
     return prices;
   }

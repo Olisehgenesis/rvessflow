@@ -495,6 +495,42 @@ export async function loadFlow(owner: Address, key: string): Promise<FlowRow | n
   return toFlowRow(id, flow, now, net);
 }
 
+/** One lock by id — the lock page must not scan the whole portfolio. */
+export async function loadLock(owner: Address, key: string): Promise<LockRow | null> {
+  const { net, id } = parseGroupKey(key);
+  const site = vaultSite(net);
+  const ids = await site.client.readContract({ address: site.locks, abi: lockAbi, functionName: "locksOf", args: [owner] });
+  if (!ids.some((candidate) => candidate === id)) return null;
+  const records = await site.client.multicall({
+    contracts: [
+      { address: site.locks, abi: lockAbi, functionName: "locks" as const, args: [id] as const },
+      { address: site.locks, abi: lockAbi, functionName: "previewBreak" as const, args: [id] as const },
+      { address: site.locks, abi: lockAbi, functionName: "previewMature" as const, args: [id] as const },
+    ],
+    allowFailure: false,
+  });
+  const entry = records[0] as readonly [Address, Address, bigint, bigint, bigint, bigint, bigint, boolean, number, Hex, bigint, bigint];
+  if (entry[0].toLowerCase() !== owner.toLowerCase()) return null;
+  const preview = records[1] as readonly [bigint, bigint];
+  const mature = records[2] as readonly [bigint, bigint];
+  return {
+    id: groupKey(net, id),
+    network: net,
+    name: readName(entry[9]) || "Lock",
+    token: entry[1],
+    principal: entry[2].toString(),
+    target: entry[10].toString(),
+    start: Number(entry[3]),
+    end: Number(entry[4]),
+    settled: entry[7],
+    penaltyBps: Number(entry[8]),
+    yieldRate: entry[6].toString(),
+    breakPayout: preview[0].toString(),
+    breakPenalty: preview[1].toString(),
+    matureBonus: mature[1].toString(),
+  };
+}
+
 function streamRemaining(flow: {
   kind: number;
   settled: boolean;

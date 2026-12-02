@@ -15,12 +15,12 @@ import { inferFrequency, isFrequency } from "@/lib/intent";
 import { goalNotes } from "@/lib/notes";
 import { labeled, percent, show } from "@/lib/display";
 import { tokenUsdWei } from "@/lib/flow-value";
-import { sameGroupKey } from "@/lib/group-network";
 import { loadPayChoices } from "@/lib/holdings";
 import { loadPrices } from "@/lib/prices";
 import { chainQuote } from "@/lib/quote";
 import { loadQuote } from "@/lib/rates";
-import { loadFlow, loadPortfolio } from "@/lib/protocol";
+import { loadFlow } from "@/lib/protocol";
+import { requestNowSeconds } from "@/lib/request-time";
 import { viewer } from "@/lib/session";
 import { Progress } from "@/components/ui/progress";
 
@@ -48,14 +48,13 @@ async function GoalBody({
   const { id } = await params;
   const fresh = (await searchParams).fresh === "1";
   const who = await viewer();
-  const [data, quote, notes, choices, priced] = await Promise.all([
-    loadPortfolio(who),
+  const [flow, quote, notes, priced, now] = await Promise.all([
+    loadFlow(who.address, id).catch(() => null),
     loadQuote(),
     goalNotes(who.address),
-    loadPayChoices(who.address),
     loadPrices(),
+    requestNowSeconds(),
   ]);
-  const flow = data.flows.find((item) => sameGroupKey(item.id, id)) ?? (await loadFlow(who.address, id).catch(() => null));
   if (!flow) {
     if (fresh) {
       return (
@@ -77,8 +76,8 @@ async function GoalBody({
   const frequency = note?.frequency && isFrequency(note.frequency) ? note.frequency : inferFrequency(flow.duration);
   const description = note?.description ?? "";
   const appPaused = Boolean(note?.paused);
-  const now = data.readAt;
   const saving = flow.kind === "saving";
+  const choices = saving ? await loadPayChoices(who.address) : [];
   const paused = flow.paused || appPaused;
   const live = !saving && flow.active && !flow.paused && !flow.settled;
   const tokenWhole = saving ? flow.goal : flow.reserved;
@@ -108,13 +107,13 @@ async function GoalBody({
       ) : null}
       <div className="flex items-end justify-between gap-3">
         <div>
-          {live ? <FlowingAmount readAt={data.readAt} base={part} perSecond={rate} ceiling={whole} quote={quote} /> : <Amount value={part} quote={quote} />}
+          {live ? <FlowingAmount readAt={now} base={part} perSecond={rate} ceiling={whole} quote={quote} /> : <Amount value={part} quote={quote} />}
           <p className="text-sm text-muted-foreground">of {labeled(whole, quote)}{local ? ` · $${show(part, chainQuote(), 2)}` : ""}</p>
         </div>
         <p className="text-sm font-medium tabular-nums">{percent(part, whole)}%</p>
       </div>
       {live ? (
-        <FlowingProgress readAt={data.readAt} base={part} perSecond={rate} ceiling={whole} whole={whole} />
+        <FlowingProgress readAt={now} base={part} perSecond={rate} ceiling={whole} whole={whole} />
       ) : (
         <Progress value={percent(part, whole)} className="mt-4 h-2" />
       )}

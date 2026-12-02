@@ -249,6 +249,11 @@ async function sendPasskey(calls: PreparedCall[], from: Address, where: ReturnTy
   }
 }
 
+type KernelAccount = Awaited<ReturnType<(typeof import("permissionless/accounts"))["toKernelSmartAccount"]>>;
+
+/** One kernel account per (chain, address, passkey) per session — setup does RPC the prompt should not wait for twice. */
+let kernelMemo: { key: string; account: KernelAccount } | null = null;
+
 async function sendPasskeyInner(calls: PreparedCall[], from: Address, where: ReturnType<typeof settlement>, onHash?: (hash: Hash) => void) {
   const saved = (await readPasskeys()).find((item) => item.address.toLowerCase() === from.toLowerCase());
   if (!saved) throw new Error("This browser does not have the passkey for this account. Sign in again on this device.");
@@ -261,10 +266,6 @@ async function sendPasskeyInner(calls: PreparedCall[], from: Address, where: Ret
       import("permissionless/actions/pimlico"),
       import("permissionless/clients/pimlico"),
     ]);
-  const owner = accountAbstraction.toWebAuthnAccount({
-    credential: { id: saved.id, publicKey: saved.publicKey },
-    rpId: window.location.hostname,
-  });
   const viemChain = destinationChain(where.id);
   const rpcUrl = where.id === chain.id ? rpc : where.params.rpcUrls[0];
   const bundler = bundlerFor(where.id);
@@ -272,14 +273,25 @@ async function sendPasskeyInner(calls: PreparedCall[], from: Address, where: Ret
     chain: viemChain,
     transport: where.id === 42220 ? celoTransport() : transport(rpcUrl),
   });
-  const account = await toKernelSmartAccount({
-    client: publicClient,
-    owners: [owner],
-    version: "0.3.1",
-    entryPoint: { address: accountAbstraction.entryPoint07Address, version: "0.7" },
-  });
-  if (account.address.toLowerCase() !== from.toLowerCase()) {
-    throw new Error("This passkey does not match the signed-in account.");
+  const memoKey = `${where.id}:${from.toLowerCase()}:${saved.id}`;
+  let account: KernelAccount;
+  if (kernelMemo?.key === memoKey) {
+    account = kernelMemo.account;
+  } else {
+    const owner = accountAbstraction.toWebAuthnAccount({
+      credential: { id: saved.id, publicKey: saved.publicKey },
+      rpId: window.location.hostname,
+    });
+    account = await toKernelSmartAccount({
+      client: publicClient,
+      owners: [owner],
+      version: "0.3.1",
+      entryPoint: { address: accountAbstraction.entryPoint07Address, version: "0.7" },
+    });
+    if (account.address.toLowerCase() !== from.toLowerCase()) {
+      throw new Error("This passkey does not match the signed-in account.");
+    }
+    kernelMemo = { key: memoKey, account };
   }
   const pimlico = createClient({ chain: viemChain, transport: transport(bundler) });
   const batched = calls.map((call) => ({

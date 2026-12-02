@@ -7,8 +7,8 @@ import { Fact, Facts, Notice, Page, when } from "@/components/ui-bits";
 import { labeled } from "@/lib/display";
 import { loadPayChoices } from "@/lib/holdings";
 import { loadQuote } from "@/lib/rates";
-import { sameGroupKey } from "@/lib/group-network";
-import { addresses, loadPortfolio } from "@/lib/protocol";
+import { addresses, loadLock } from "@/lib/protocol";
+import { requestNowSeconds } from "@/lib/request-time";
 import { viewer } from "@/lib/session";
 
 export default function LockPage({ params }: { params: Promise<{ id: string }> }) {
@@ -22,12 +22,14 @@ export default function LockPage({ params }: { params: Promise<{ id: string }> }
 async function LockBody({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const who = await viewer();
-  const [data, quote] = await Promise.all([loadPortfolio(who), loadQuote()]);
-  const lock = data.locks.find((item) => sameGroupKey(item.id, id));
+  const [lock, quote, now] = await Promise.all([
+    loadLock(who.address, id).catch(() => null),
+    loadQuote(),
+    requestNowSeconds(),
+  ]);
   if (!lock) notFound();
   const usdLock = lock.token.toLowerCase() === addresses.fusdcx.toLowerCase();
   const choices = usdLock ? await loadPayChoices(who.address) : undefined;
-  const now = data.readAt;
   const mature = now >= lock.end;
   return (
     <Page title={lock.name} back="/vaults">

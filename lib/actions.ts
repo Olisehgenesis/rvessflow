@@ -393,6 +393,12 @@ export async function dismissPendingCreation(): Promise<void> {
   refresh();
 }
 
+/** How long the plan and the wallet round trip took, for one sign attempt. */
+export async function reportSignTiming(timing: Record<string, string | number | boolean>) {
+  const who = await viewer();
+  captureServerEvent(who.address, "sign_timing", timing);
+}
+
 export async function enterApp(formData: FormData) {
   if (String(formData.get("terms")) !== "yes") throw new Error("Accept the terms before you sign.");
   await rememberTerms();

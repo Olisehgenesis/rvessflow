@@ -2,7 +2,7 @@
 
 import { useActionState, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { continueIntent, type ActionState } from "@/lib/actions";
+import { continueIntent, reportSignTiming, type ActionState } from "@/lib/actions";
 import { sendCalls } from "@/lib/client-sign";
 import { setSignTrack } from "@/components/sign-progress";
 import { knownRevert } from "@/lib/revert-reason";
@@ -67,12 +67,14 @@ export function useSignedAction(
   const [localError, setLocalError] = useState<string | null>(null);
   const [signing, setSigning] = useState(false);
   const sent = useRef("");
+  const actionStarted = useRef(0);
   const onSuccess = useRef(options?.onSuccess);
   onSuccess.current = options?.onSuccess;
 
   useEffect(() => {
     if (signing) return;
     if (pending) {
+      actionStarted.current = performance.now();
       setSignTrack({
         open: true,
         title: options?.title ?? "Creating",
@@ -106,13 +108,30 @@ export function useSignedAction(
       sent.current = sign.nonce;
       setSigning(true);
       setLocalError(null);
-      const finished: SignStep[] = [];
-      let current = sign;
-      try {
-        for (let attempt = 0; attempt < 8; attempt += 1) {
-          if (cancel) return;
-          show(current.intent, "sign", { busy: true });
-          if (current.calls.length) await sendCalls(current);
+        const finished: SignStep[] = [];
+        let current = sign;
+        const report = (sendMs: number, failed: boolean) => {
+          void reportSignTiming({
+            intent: current.intent.kind,
+            method: current.method,
+            chain_id: String(current.chainId ?? ""),
+            action_ms: actionStarted.current ? Math.round(performance.now() - actionStarted.current) : 0,
+            send_ms: sendMs,
+            failed,
+          }).catch(() => undefined);
+        };
+        try {
+          for (let attempt = 0; attempt < 8; attempt += 1) {
+            if (cancel) return;
+            show(current.intent, "sign", { busy: true });
+            const sendStarted = performance.now();
+            try {
+              if (current.calls.length) await sendCalls(current);
+            } catch (error) {
+              report(Math.round(performance.now() - sendStarted), true);
+              throw error;
+            }
+            report(Math.round(performance.now() - sendStarted), false);
           for (const row of describeCalls(current.calls)) {
             if (!finished.some((item) => item.id === row.id)) finished.push({ ...row, status: "done" });
           }
