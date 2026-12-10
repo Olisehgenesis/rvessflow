@@ -15,7 +15,7 @@
     "@walletconnect/ethereum-provider": "^2.21.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "viem": "^2.31.4"
+    "viem": "^2.58.10"
   },
   "devDependencies": {
     "@types/react": "^19.1.2",
